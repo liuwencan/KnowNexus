@@ -232,3 +232,49 @@ CREATE TABLE `users`  (
 ) ENGINE = InnoDB AUTO_INCREMENT = 3 CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT = '企业内部用户表' ROW_FORMAT = Dynamic;
 
 SET FOREIGN_KEY_CHECKS = 1;
+
+CREATE TABLE `chat_conversation` (
+                                     `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+                                     `conversation_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '会话唯一标识',
+                                     `user_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '用户ID',
+                                     `kb_id` varchar(64) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '关联知识库ID（起步可单库，保留扩展）',
+                                     `title` varchar(512) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '会话标题',
+                                     `message_count` int NOT NULL DEFAULT 0 COMMENT '消息数量',
+                                     `last_message_at` datetime(3) DEFAULT NULL COMMENT '最后消息时间',
+                                     `last_message_preview` varchar(256) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '最后消息摘要',
+                                     `status` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'active' COMMENT '状态：active/archived',
+                                     `lock_version` int NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+                                     `deleted` tinyint NOT NULL DEFAULT 0 COMMENT '是否删除：0-未删除 1-已删除',
+                                     `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '创建时间',
+                                     `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT '修改时间',
+                                     PRIMARY KEY (`id`),
+                                     UNIQUE KEY `uk_conversation_id` (`conversation_id`),
+                                     KEY `idx_user_updated` (`user_id`, `deleted`, `updated_at`),
+                                     KEY `idx_kb` (`kb_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI对话会话表';
+
+CREATE TABLE `chat_message` (
+                                `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+                                `message_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '消息唯一标识',
+                                `conversation_id` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '所属会话ID',
+                                `role` varchar(32) COLLATE utf8mb4_unicode_ci NOT NULL COMMENT '角色：USER/ASSISTANT',
+                                `content` longtext COLLATE utf8mb4_unicode_ci COMMENT '消息内容',
+                                `transform_content` longtext COLLATE utf8mb4_unicode_ci COMMENT '改写后内容（注明场景）',
+                                `prompt_tokens` int DEFAULT NULL COMMENT '输入token',
+                                `completion_tokens` int DEFAULT NULL COMMENT '输出token',
+                                `model_name` varchar(128) COLLATE utf8mb4_unicode_ci DEFAULT NULL COMMENT '使用的模型',
+                                `latency_ms` int DEFAULT NULL COMMENT '生成耗时ms',
+                                `rag_references` json DEFAULT NULL COMMENT 'RAG引用快照',
+                                `metadata` json DEFAULT NULL COMMENT '扩展元数据',
+                                `cache_hit` tinyint NOT NULL DEFAULT 0 COMMENT '是否命中缓存',
+                                `helpful` tinyint DEFAULT NULL COMMENT '评价：NULL未评/1有帮助/0无帮助',
+                                `feedback_comment` varchar(1000) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+                                `feedback_at` datetime(3) DEFAULT NULL COMMENT '评价时间',
+                                `lock_version` int NOT NULL DEFAULT 0,
+                                `deleted` tinyint NOT NULL DEFAULT 0,
+                                `created_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                                `updated_at` datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+                                PRIMARY KEY (`id`),
+                                UNIQUE KEY `uk_message_id` (`message_id`),
+                                KEY `idx_conv_id` (`conversation_id`, `deleted`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI对话消息表';

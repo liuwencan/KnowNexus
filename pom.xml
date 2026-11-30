@@ -74,22 +74,22 @@
       <scope>compile</scope>
     </dependency>
 
-    <dependency>
-      <groupId>dev.langchain4j</groupId>
-      <artifactId>langchain4j-community-neo4j</artifactId>
-      <version>1.11.0-beta19</version>
-    </dependency>
-    <dependency>
-      <groupId>dev.langchain4j</groupId>
-      <artifactId>langchain4j-community-neo4j-spring-boot-starter</artifactId>
-      <version>1.11.0-beta19</version>
-    </dependency>
+<!--    <dependency>-->
+<!--      <groupId>dev.langchain4j</groupId>-->
+<!--      <artifactId>langchain4j-community-neo4j</artifactId>-->
+<!--      <version>1.11.0-beta19</version>-->
+<!--    </dependency>-->
+<!--    <dependency>-->
+<!--      <groupId>dev.langchain4j</groupId>-->
+<!--      <artifactId>langchain4j-community-neo4j-spring-boot-starter</artifactId>-->
+<!--      <version>1.11.0-beta19</version>-->
+<!--    </dependency>-->
 
-    <dependency>
-      <groupId>dev.langchain4j</groupId>
-      <artifactId>langchain4j-community-neo4j-retriever</artifactId>
-      <version>1.11.0-beta19</version>
-    </dependency>
+<!--    <dependency>-->
+<!--      <groupId>dev.langchain4j</groupId>-->
+<!--      <artifactId>langchain4j-community-neo4j-retriever</artifactId>-->
+<!--      <version>1.11.0-beta19</version>-->
+<!--    </dependency>-->
 
     <dependency>
       <groupId>com.alibaba.fastjson2</groupId>

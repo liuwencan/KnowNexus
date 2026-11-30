@@ -21,6 +21,7 @@
 源码根包为 `src/main/java/cn/lwccxy/knownexus/`：
 
 - `business/`：知识库、文档、检索等业务模块。
+- `business/chat/`：会话、消息展示 CRUD 和 RAG 对话流式接口；`conversation` 与 `message` 分别提供 DTO/VO、Entity、Mapper、Service 和 Controller，`ChatController` 与 `ChatStreamService` 负责 SSE 流式生成及消息落库。
 - `system/`：用户、角色、部门和认证等系统模块；按数据库表职责拆分：`system/auth/` 负责注册、登录、登出、当前用户会话及跨模块授权策略，`system/user/` 负责 `users` 和 `user_roles`，`system/role/` 负责 `roles` 和 `role_departments`，`system/department/` 负责 `departments`。各表模块分别提供自己的 Entity、Mapper、DTO/VO、Service 和 Controller；跨表关联放在主要实体归属模块中维护。
 - `common/response/`：统一响应对象，如 `Response`、`PageResponse`。
 - `common/exception/`：业务异常及异常接口。
