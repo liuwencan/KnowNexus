@@ -179,7 +179,7 @@ CREATE TABLE `table_meta`  (
                                `description` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL DEFAULT NULL COMMENT '表描述',
                                `create_sql` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL COMMENT '建表语句',
                                `columns_info` text CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL COMMENT '字段信息（JSON格式）',
-                               `version_id` bigint NULL DEFAULT NULL COMMENT '关联的文档版本ID（knowledge_document_version.version_id），DATA_QUERY 多版本管理使用',
+                               `version_id` bigint NULL DEFAULT NULL COMMENT '关联的文档版本ID（document_version.version_id），DATA_QUERY 多版本管理使用',
                                `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
                                `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '修改时间',
                                `lock_version` int NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
