@@ -1,0 +1,38 @@
+server:
+  port: 8082
+
+spring:
+  application:
+    name: KnowNexus
+  datasource:
+    type: com.alibaba.druid.pool.DruidDataSource
+    url: jdbc:mysql://127.0.0.1:3306/knowhub?rewriteBatchedStatements=true
+    username: ${KNOW_NEXUS_DB_USERNAME:root}
+    password: ${KNOW_NEXUS_DB_PASSWORD:}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  data:
+    redis:
+      host: ${KNOW_NEXUS_REDIS_HOST:localhost}
+      port: ${KNOW_NEXUS_REDIS_PORT:6379}
+      password: ${KNOW_NEXUS_REDIS_PASSWORD:}
+
+sa-token:
+  token-name: KNOW_NEXUS_TOKEN
+  timeout: 86400
+  active-timeout: 1800
+  is-concurrent: true
+  is-share: false
+  token-style: uuid
+  is-log: false
+
+knownexus:
+  auth:
+    admin:
+      enabled: true
+      username: ${KNOW_NEXUS_ADMIN_USERNAME:}
+      password: ${KNOW_NEXUS_ADMIN_PASSWORD:}
+      employee-no: ${KNOW_NEXUS_ADMIN_EMPLOYEE_NO:SYSTEM-ADMIN}
+
+# 复制为 application-local.yml 后按本机环境补充数据库、Redis、对象存储和第三方服务配置。
+# application-local.yml 已被 .gitignore 忽略，不得提交到 Git。
+# 本地 profile 可在该文件中设置开发管理员账号密码；该文件会从构建产物中排除。
