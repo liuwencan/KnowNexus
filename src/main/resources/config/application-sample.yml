@@ -16,6 +16,34 @@ spring:
       port: ${KNOW_NEXUS_REDIS_PORT:6379}
       password: ${KNOW_NEXUS_REDIS_PASSWORD:}
 
+minio:
+  endpoint: ${KNOW_NEXUS_MINIO_ENDPOINT:http://localhost:9000}
+  accessKey: ${KNOW_NEXUS_MINIO_ACCESS_KEY:}
+  secretKey: ${KNOW_NEXUS_MINIO_SECRET_KEY:}
+  bucketName: KnowNexus
+
+langchain4j:
+  open-ai:
+    chat-model:
+      api-key: ${KNOW_NEXUS_LLM_API_KEY:}
+      model-name: ${KNOW_NEXUS_LLM_MODEL_NAME:qwen3-30b-a3b-instruct-2507}
+      base-url: ${KNOW_NEXUS_LLM_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      log-requests: false
+      log-responses: false
+    streaming-chat-model:
+      api-key: ${KNOW_NEXUS_LLM_API_KEY:}
+      model-name: ${KNOW_NEXUS_LLM_MODEL_NAME:qwen3-30b-a3b-instruct-2507}
+      base-url: ${KNOW_NEXUS_LLM_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      log-requests: false
+      log-responses: false
+
+elasticsearch:
+  host: ${KNOW_NEXUS_ELASTICSEARCH_HOST:http://127.0.0.1:9200}
+  base-url: ${KNOW_NEXUS_LLM_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+  model-name: ${KNOW_NEXUS_EMBEDDING_MODEL_NAME:text-embedding-v4}
+  api-key: ${KNOW_NEXUS_EMBEDDING_API_KEY:}
+  dimensions: 1536
+
 sa-token:
   token-name: KNOW_NEXUS_TOKEN
   timeout: 86400

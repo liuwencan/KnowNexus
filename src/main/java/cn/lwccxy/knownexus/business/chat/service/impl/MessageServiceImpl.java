@@ -9,6 +9,7 @@ import cn.lwccxy.knownexus.business.chat.domain.entity.ChatConversation;
 import cn.lwccxy.knownexus.business.chat.domain.entity.ChatMessage;
 import cn.lwccxy.knownexus.business.chat.domain.vo.MessageVO;
 import cn.lwccxy.knownexus.business.chat.exception.ChatErrorCode;
+import cn.lwccxy.knownexus.business.chat.enums.ChatMessageRole;
 import cn.lwccxy.knownexus.business.chat.mapper.ChatConversationMapper;
 import cn.lwccxy.knownexus.business.chat.mapper.ChatMessageMapper;
 import cn.lwccxy.knownexus.business.chat.service.MessageService;
@@ -25,6 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
@@ -77,7 +79,7 @@ public class MessageServiceImpl implements MessageService {
         message.setMessageId(StringUtils.hasText(request.getMessageId())
                 ? request.getMessageId().trim() : UUID.randomUUID().toString().replace("-", ""));
         message.setConversationId(conversationId);
-        message.setRole(request.getRole().trim().toUpperCase());
+        message.setRole(request.getRole().name());
         message.setContent(request.getContent());
         message.setTransformContent(request.getTransformContent());
         message.setPromptTokens(request.getPromptTokens());
@@ -116,7 +118,7 @@ public class MessageServiceImpl implements MessageService {
         requiredConversation(conversationId);
         ChatMessage message = requiredMessage(conversationId, messageId);
         if (request.getRole() != null) {
-            message.setRole(request.getRole().trim().toUpperCase());
+            message.setRole(request.getRole().name());
         }
         if (request.getContent() != null) message.setContent(request.getContent());
         if (request.getTransformContent() != null) message.setTransformContent(request.getTransformContent());
@@ -144,7 +146,7 @@ public class MessageServiceImpl implements MessageService {
     public MessageVO feedback(String conversationId, String messageId, MessageFeedbackRequest request) {
         requiredConversation(conversationId);
         ChatMessage message = requiredMessage(conversationId, messageId);
-        if (!"ASSISTANT".equals(message.getRole())) {
+        if (!ChatMessageRole.ASSISTANT.name().equals(message.getRole())) {
             throw new BizException(ChatErrorCode.INVALID_FEEDBACK);
         }
         message.setHelpful(request.getHelpful());
@@ -275,5 +277,50 @@ public class MessageServiceImpl implements MessageService {
         vo.setCreatedAt(message.getCreatedAt());
         vo.setUpdatedAt(message.getUpdatedAt());
         return vo;
+    }
+
+    /**
+     * 跳过当前轮次刚写入的 USER 消息，查询最近的历史消息并按时间正序返回。
+     *
+     * @param conversationId 会话唯一标识
+     * @param limit 最大历史消息条数，非正数时返回空列表
+     * @return 按创建时间和主键正序排列的历史消息
+     */
+    @Override
+    public List<ChatMessage> getRecentMessages(String conversationId, int limit) {
+        if (limit <= 0) {
+            return Collections.emptyList();
+        }
+        int safeLimit = Math.min(limit, 50);
+        // 当前轮次的 USER 消息在模型调用前已落库，查询记忆时只排除这一条，assistant 在模型完成后才新增。
+        Page<ChatMessage> page = messageMapper.selectPage(
+                new Page<>(1, (long) safeLimit + 1, false),
+                new LambdaQueryWrapper<ChatMessage>()
+                        .eq(ChatMessage::getConversationId, conversationId)
+                        .orderByDesc(ChatMessage::getCreatedAt)
+                        .orderByDesc(ChatMessage::getId)
+        );
+
+        List<ChatMessage> records = page.getRecords();
+        if (records.size() <= 1) {
+            return Collections.emptyList();
+        }
+
+        // 复制历史记录后反转，避免修改分页结果或依赖其列表可变性。
+        List<ChatMessage> history = new ArrayList<>(records.subList(1, Math.min(records.size(), safeLimit + 1)));
+        Collections.reverse(history);
+        return history;
+    }
+
+    /**
+     * 删除指定会话的消息。
+     *
+     * @param conversationId 会话唯一标识
+     * @return 是否删除了至少一条消息
+     */
+    @Override
+    public boolean deleteMessagesByConversationId(String conversationId) {
+        return messageMapper.delete(new LambdaQueryWrapper<ChatMessage>()
+                .eq(ChatMessage::getConversationId, conversationId)) > 0;
     }
 }

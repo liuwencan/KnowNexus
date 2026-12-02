@@ -61,7 +61,7 @@ spring:
           subscriptionConnectionPoolSize: 50
           connectionMinimumIdleSize: 24
           connectionPoolSize: 64
-          database: 0
+          database: 7
           dnsMonitoringInterval: 5000
         threads: 16
         nettyThreads: 32
@@ -90,3 +90,31 @@ knownexus:
       username: ${KNOW_NEXUS_ADMIN_USERNAME:}
       password: ${KNOW_NEXUS_ADMIN_PASSWORD:}
       employee-no: ${KNOW_NEXUS_ADMIN_EMPLOYEE_NO:SYSTEM-ADMIN}
+
+minio:
+  endpoint: ${KNOW_NEXUS_MINIO_ENDPOINT:http://localhost:9000}
+  accessKey: ${KNOW_NEXUS_MINIO_ACCESS_KEY:}
+  secretKey: ${KNOW_NEXUS_MINIO_SECRET_KEY:}
+  bucketName: KnowNexus
+
+# Langchain4j官方框架配置
+langchain4j:
+  open-ai:
+    chat-model:
+      api-key: ${KNOW_NEXUS_LLM_API_KEY:}
+      model-name: ${KNOW_NEXUS_LLM_MODEL_NAME:qwen3-30b-a3b-instruct-2507}
+      base-url: ${KNOW_NEXUS_LLM_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      log-requests: false
+      log-responses: false
+    streaming-chat-model:
+      api-key: ${KNOW_NEXUS_LLM_API_KEY:}
+      model-name: ${KNOW_NEXUS_LLM_MODEL_NAME:qwen3-30b-a3b-instruct-2507}
+      base-url: ${KNOW_NEXUS_LLM_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+      log-requests: false
+      log-responses: false
+elasticsearch:
+  host: ${KNOW_NEXUS_ELASTICSEARCH_HOST:http://127.0.0.1:9200}
+  base-url: ${KNOW_NEXUS_LLM_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+  model-name: ${KNOW_NEXUS_EMBEDDING_MODEL_NAME:text-embedding-v4}
+  api-key: ${KNOW_NEXUS_EMBEDDING_API_KEY:}
+  dimensions: 1536

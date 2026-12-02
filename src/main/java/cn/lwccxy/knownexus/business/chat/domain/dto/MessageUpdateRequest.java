@@ -2,15 +2,14 @@ package cn.lwccxy.knownexus.business.chat.domain.dto;
 
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import cn.lwccxy.knownexus.business.chat.enums.ChatMessageRole;
 import lombok.Data;
 
 /** 更新消息内容、模型统计或 RAG 展示数据的请求。 */
 @Data
 public class MessageUpdateRequest {
-    @Pattern(regexp = "(?i)USER|ASSISTANT")
-    private String role;
+    private ChatMessageRole role;
 
     private String content;
     private String transformContent;

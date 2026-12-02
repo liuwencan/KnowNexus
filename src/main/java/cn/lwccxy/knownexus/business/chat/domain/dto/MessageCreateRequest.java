@@ -2,8 +2,9 @@ package cn.lwccxy.knownexus.business.chat.domain.dto;
 
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import cn.lwccxy.knownexus.business.chat.enums.ChatMessageRole;
 import lombok.Data;
 
 /** 创建会话消息请求；JSON 字段必须是合法 JSON 文本。 */
@@ -12,9 +13,8 @@ public class MessageCreateRequest {
     @Size(max = 64)
     private String messageId;
 
-    @NotBlank
-    @Pattern(regexp = "(?i)USER|ASSISTANT")
-    private String role;
+    @NotNull
+    private ChatMessageRole role;
 
     @NotBlank
     private String content;

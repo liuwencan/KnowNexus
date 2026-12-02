@@ -9,6 +9,7 @@ import lombok.Data;
 /** 对话流式请求；用户身份从当前 Sa-Token 会话取得。 */
 @Data
 public class ChatStreamRequest {
+
     /** 可选的客户端消息幂等标识，不传则由服务端生成。 */
     @Size(max = 64)
     private String messageId;
@@ -17,6 +18,10 @@ public class ChatStreamRequest {
     @NotBlank
     @Size(max = 10000)
     private String content;
+
+    @NotBlank
+    @Size(max = 64)
+    private String conversationId;
 
     /** 是否执行知识库检索，默认开启。 */
     private Boolean enableRag = true;

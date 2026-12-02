@@ -8,9 +8,8 @@ public interface ChatStreamService {
     /**
      * 启动指定会话的流式问答。
      *
-     * @param conversationId 当前用户拥有的会话唯一标识
      * @param request 用户问题和 RAG 选项
      * @return SSE 输出通道
      */
-    SseEmitter stream(String conversationId, ChatStreamRequest request);
+    SseEmitter stream(ChatStreamRequest request);
 }

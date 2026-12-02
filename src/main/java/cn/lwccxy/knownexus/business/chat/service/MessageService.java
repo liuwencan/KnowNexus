@@ -3,6 +3,7 @@ package cn.lwccxy.knownexus.business.chat.service;
 import cn.lwccxy.knownexus.business.chat.domain.dto.MessageCreateRequest;
 import cn.lwccxy.knownexus.business.chat.domain.dto.MessageFeedbackRequest;
 import cn.lwccxy.knownexus.business.chat.domain.dto.MessageUpdateRequest;
+import cn.lwccxy.knownexus.business.chat.domain.entity.ChatMessage;
 import cn.lwccxy.knownexus.business.chat.domain.vo.MessageVO;
 import cn.lwccxy.knownexus.common.response.PageResponse;
 import cn.lwccxy.knownexus.system.common.domain.dto.PageQuery;
@@ -48,4 +49,21 @@ public interface MessageService {
 
     /** @param conversationId 会话唯一标识 @param messageId 消息唯一标识 逻辑删除消息 */
     void delete(String conversationId, String messageId);
+
+    /**
+     * 跳过当前轮次刚写入的 USER 消息，获取会话最近的历史消息。
+     *
+     * @param conversationId 会话ID
+     * @param limit 最大历史消息条数，非正数时返回空列表
+     * @return 按创建时间和主键正序排列的历史消息
+     */
+    List<ChatMessage> getRecentMessages(String conversationId, int limit);
+
+    /**
+     * 删除会话的所有消息
+     *
+     * @param conversationId 会话ID
+     * @return 是否成功
+     */
+    boolean deleteMessagesByConversationId(String conversationId);
 }

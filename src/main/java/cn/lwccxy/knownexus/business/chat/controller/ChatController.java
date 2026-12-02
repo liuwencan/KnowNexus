@@ -29,13 +29,11 @@ public class ChatController {
     /**
      * 启动指定会话的 SSE 流式问答。
      *
-     * @param conversationId 当前用户会话唯一标识
      * @param request 用户问题及 RAG 选项
      * @return text/event-stream 响应
      */
-    @PostMapping(value = "/{conversationId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter stream(@PathVariable String conversationId,
-                             @Valid @RequestBody ChatStreamRequest request) {
-        return chatStreamService.stream(conversationId, request);
+    @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter stream(@Valid @RequestBody ChatStreamRequest request) {
+        return chatStreamService.stream(request);
     }
 }
