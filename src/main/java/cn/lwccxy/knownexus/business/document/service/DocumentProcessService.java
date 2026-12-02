@@ -39,13 +39,24 @@ public interface DocumentProcessService {
     public Document uploadNewVersion(Long docId, String version, MultipartFile file, String uploadUser, String changelog) throws IOException;
 
     /**
-     * 对文档进行切分
-     * 使用 MarkdownHeaderParentTextSplitter 进行切分
+     * 按配置切分文档携带的版本，提交后异步向量化。
      *
-     * @param document 文档ID
+     * @param document 文档及待处理版本，兼容既有调用方
+     * @param documentSplitParam 分块策略及参数
      * @return 切分后的片段数量
      */
     public int split(Document document, DocumentSplitParam documentSplitParam);
+
+    /**
+     * 切分指定版本，不切换文档的激活版本；仅允许处理已转换的检索文档。
+     *
+     * @param docId 文档主键
+     * @param versionId 目标版本主键，空值表示当前激活版本
+     * @param documentSplitParam 分块策略及参数
+     * @return 分块数量，已分块版本重复请求不重复写入
+     * @throws IllegalArgumentException 文档、版本归属、状态或配置不合法时抛出
+     */
+    int splitVersion(Long docId, Long versionId, DocumentSplitParam documentSplitParam);
 
     /**
      * 向量化并存储

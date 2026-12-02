@@ -102,7 +102,8 @@ public class DocumentProcessServiceImpl implements DocumentProcessService {
 
         // 创建文档记录
         Document document = new Document().create(documentUploadParam);
-        boolean result = documentService.save(document);
+        boolean result = false;
+        result = documentService.save(document);
         Assert.isTrue(result, "文件上传失败");
 
 
@@ -217,49 +218,94 @@ public class DocumentProcessServiceImpl implements DocumentProcessService {
         return document;
     }
 
+    /**
+     * 兼容按文档对象分块的调用，在同一事务内写入分块和版本状态。
+     *
+     * @param document 文档及目标版本
+     * @param documentSplitParam 分块配置
+     * @return 目标版本的分块数量
+     */
     @Override
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     @DistributeLock(scene = "document-split", keyExpression = "#document.docId", waitTime = 0)
     public int split(Document document, DocumentSplitParam documentSplitParam) {
-        // 1. 查询文档
         Assert.notNull(document, "文档不存在");
+        return splitDocumentVersion(document.getDocId(), document.getCurrentVersionId(), documentSplitParam);
+    }
 
-        // 从版本表获取当前版本的文件URL
-        DocumentVersion versionRecord = documentVersionService.getById(document.getCurrentVersionId());
+    /**
+     * 在文档级互斥和事务边界内处理指定版本，历史版本不修改当前激活指针。
+     *
+     * @param docId 文档主键
+     * @param versionId 目标版本主键，空值表示当前版本
+     * @param documentSplitParam 分块配置
+     * @return 目标版本的分块数量
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    @DistributeLock(scene = "document-split", keyExpression = "#docId", waitTime = 0)
+    public int splitVersion(Long docId, Long versionId, DocumentSplitParam documentSplitParam) {
+        return splitDocumentVersion(docId, versionId, documentSplitParam);
+    }
+
+    /**
+     * 校验版本归属并保存分块；仅同步当前激活版本对应的文档状态。
+     *
+     * @param docId 文档主键
+     * @param versionId 目标版本主键
+     * @param documentSplitParam 请求配置
+     * @return 分块数量
+     */
+    private int splitDocumentVersion(Long docId, Long versionId, DocumentSplitParam documentSplitParam) {
+        // 1. 前置校验
+        Document document = documentService.getById(docId);
+        Assert.notNull(document, "文档不存在");
+        Assert.isTrue(document.getBaseType() == BaseType.DOCUMENT_SEARCH, "仅文档检索类型支持分块");
+
+        Long targetVersionId = versionId == null ? document.getCurrentVersionId() : versionId;
+        Assert.notNull(targetVersionId, "文档没有可分块的版本");
+        DocumentVersion versionRecord = documentVersionService.getById(targetVersionId);
         Assert.notNull(versionRecord, "文档版本不存在");
-        Assert.notNull(versionRecord.getConvertedDocUrl(), "文档未转换完成");
 
-        if (versionRecord.getStatus() == DocumentStatus.CHUNKED) {
-            // 返回已切分的分段数量（仅统计当前版本的分段，排除旧版本残留）
+
+        // 必须先校验归属，防止把其他文档的内容、权限元数据和版本混合写入。
+        Assert.isTrue(docId.equals(versionRecord.getDocId()), "版本不属于该文档");
+
+        // 重复分块
+        if (versionRecord.getStatus() == DocumentStatus.CHUNKED
+                || versionRecord.getStatus() == DocumentStatus.VECTOR_STORED) {
+            // 重复提交仅返回该版本已有分块，不重新下载、写入或发送向量化事件。
             Long chunkedCount = documentSegmentService.count(new QueryWrapper<DocumentSegment>()
-                    .eq("document_id", document.getDocId())
-                    .eq("document_version", document.getCurrentVersionId())
-                    .eq("skipEmbedding", 0));
+                    .eq("document_id", docId)
+                    .eq("document_version", targetVersionId));
             return chunkedCount.intValue();
         }
 
-        if (versionRecord.getStatus() != DocumentStatus.CONVERTED) {
-            throw new RuntimeException("文档状态不为CONVERTED，无法完成切分");
-        }
+        Assert.isTrue(versionRecord.getStatus() == DocumentStatus.CONVERTED, "仅 CONVERTED 状态的版本可以分块");
+        Assert.hasText(versionRecord.getConvertedDocUrl(), "文档未转换完成");
 
-        // 2. 从MinIO下载文件内容（从版本表获取转换后的文档URL）
+        // ============ 根据切分类型获取对应的切分策略 ===============
+        DocumentSplitParam splitParam = DocumentSplitterFactory.normalize(documentSplitParam);
+        DocumentSplitter splitter = DocumentSplitterFactory.getInstance(splitParam);
+
+        // 使用目标版本的转换文件，避免历史版本分块误读当前版本内容。
         String convertedDocUrl = versionRecord.getConvertedDocUrl();
         String objectName = extractObjectNameFromUrl(convertedDocUrl);
         Assert.notNull(objectName, "无法解析文档URL");
 
         List<DocumentSegment> documentSegments = new ArrayList<>();
-        List<TextSegment> segments = new ArrayList<>();
+        List<TextSegment> segments;
         try (InputStream inputStream = fileStorageService.downloadFile(objectName)) {
-            DocumentSplitter splitter = DocumentSplitterFactory.getInstance(documentSplitParam);
+            // ==== 切分文档 ====
             dev.langchain4j.data.document.Document doc = dev.langchain4j.data.document.Document.from(new String(inputStream.readAllBytes(), StandardCharsets.UTF_8));
             segments = splitter.split(doc);
         } catch (Exception e) {
-            throw new RuntimeException("下载文档失败: " + e.getMessage(), e);
+            throw new IllegalStateException("读取转换文档或执行分块失败", e);
         }
+        Assert.notEmpty(segments, "文档内容为空，无法分块");
 
         // 4. 转换为 DocumentSegment 并保存
         for (int i = 0; i < segments.size(); i++) {
-
             TextSegment segment = segments.get(i);
             DocumentSegment documentSegment = new DocumentSegment();
             documentSegment.setText(segment.text());
@@ -272,7 +318,7 @@ public class DocumentProcessServiceImpl implements DocumentProcessService {
             Metadata metadata = segment.metadata();
             documentSegment.setMetadata(enrichMetadata(document, versionRecord, metadata, documentSegment));
             documentSegment.setDocumentId(document.getDocId());
-            documentSegment.setDocumentVersion(document.getCurrentVersionId());
+            documentSegment.setDocumentVersion(targetVersionId);
             documentSegment.setChunkOrder(i);
 
             // 检查是否需要跳过嵌入
@@ -296,12 +342,17 @@ public class DocumentProcessServiceImpl implements DocumentProcessService {
 
         int segmentCount = documentSegments.size();
 
-        // 6. 更新文档状态为 CHUNKED，并保存分段参数
-        boolean advanceResult = documentService.advanceDocumentAndVersionStatus(document.getDocId(), document.getCurrentVersionId(), DocumentStatus.CHUNKED);
-        Assert.isTrue(advanceResult, "更新文档版本状态失败");
+        // 分块与版本状态在同一事务中提交，向量化只在提交成功后启动。
+        versionRecord.setStatus(DocumentStatus.CHUNKED);
+        Assert.isTrue(documentVersionService.updateById(versionRecord), "更新文档版本状态失败");
+        if (targetVersionId.equals(document.getCurrentVersionId())) {
+            document.setStatus(DocumentStatus.CHUNKED);
+            document.setSplitParam(splitParam);
+            Assert.isTrue(documentService.updateById(document), "更新文档状态和分块配置失败");
+        }
 
-        // 发送文档已分段事件
-        publishChunkedEvent(document, segmentCount);
+        // ========= 发送一个分块完毕事件, 使用Spring事件驱动进行向量化 ========
+        publishChunkedEvent(document, targetVersionId, segmentCount);
 
         return segmentCount;
     }
@@ -310,8 +361,10 @@ public class DocumentProcessServiceImpl implements DocumentProcessService {
      * 填充元数据
      *
      * @param document 文档信息
+     * @param versionRecord 实际被分块的版本
      * @param metadata 元数据
-     * @return
+     * @param documentSegment 当前分块
+     * @return 包含目标版本和访问范围的元数据 JSON
      */
     private static String enrichMetadata(Document document, DocumentVersion versionRecord, Metadata metadata, DocumentSegment documentSegment) {
         metadata.put(MetadataKeyConstant.DOC_ID, document.getDocId());
@@ -320,15 +373,19 @@ public class DocumentProcessServiceImpl implements DocumentProcessService {
         if (metadata.getString(MetadataKeyConstant.CHUNK_ID) == null) {
             metadata.put(MetadataKeyConstant.CHUNK_ID, documentSegment.getChunkId());
         }
-        if (document.getCurrentVersionId() != null) {
-            metadata.put(MetadataKeyConstant.VERSION, document.getCurrentVersionId());
-        }
+        metadata.put(MetadataKeyConstant.VERSION, versionRecord.getVersionId());
         Map<String, Object> metadataMap = metadata.toMap();
         metadataMap.put(MetadataKeyConstant.ACCESSIBLE_BY, document.getAccessibleBy());
 
         return JSON.toJSONString(metadataMap);
     }
 
+    /**
+     * 向量化指定版本，并且仅在它仍是当前激活版本时清理其他版本的向量。
+     *
+     * @param documentVersion 待向量化版本
+     * @return 全部需嵌入的分块均已成功存储时返回真
+     */
     @Override
     @DistributeLock(scene = "document-embed", keyExpression = "#documentVersion.versionId", waitTime = 0)
     public boolean embedAndStore(DocumentVersion documentVersion) {
@@ -356,13 +413,19 @@ public class DocumentProcessServiceImpl implements DocumentProcessService {
                 .eq("skip_embedding", 0));
 
         if (segmentCount == 0) {
-            // 针对非当前版本的文档，取消激活
-            List<DocumentVersion> documentVersions = documentVersionService.list(new QueryWrapper<DocumentVersion>()
-                    .eq("doc_id", documentVersion.getDocId())
-                    .eq("status", DocumentStatus.VECTOR_STORED)
-                    .ne("version_id", documentVersion.getVersionId()));
-
-            documentVersions.forEach(version -> documentService.deactivateVersion(version.getVersionId()));
+            Document activeDocument = documentService.getById(documentVersion.getDocId());
+            // 历史版本的手动分块不能清除当前激活版本的向量。
+            if (activeDocument != null
+                    && documentVersion.getVersionId().equals(activeDocument.getCurrentVersionId())) {
+                // 复用带文档锁和激活指针二次校验的清理流程，防止并发切换时误清理新版本。
+                try {
+                    documentService.cleanupStaleVersions(documentVersion.getDocId());
+                } catch (Exception exception) {
+                    // 已完成的向量化保持成功，文档状态更新后由旧版本清理补偿任务重试。
+                    log.error("旧版本清理失败，等待补偿重试，docId={}, versionId={}",
+                            documentVersion.getDocId(), documentVersion.getVersionId(), exception);
+                }
+            }
             return true;
         }
 
@@ -461,11 +524,15 @@ public class DocumentProcessServiceImpl implements DocumentProcessService {
     }
 
     /**
-     * 发送文档已分段事件
+     * 发送实际分块版本的事件，供事务提交后的监听器执行向量化。
+     *
+     * @param document 所属文档
+     * @param versionId 实际被分块的版本主键
+     * @param segmentCount 已写入分块数量
      */
-    private void publishChunkedEvent(Document document, int segmentCount) {
+    private void publishChunkedEvent(Document document, Long versionId, int segmentCount) {
         log.info("发送文档CHUNKED事件，documentId: {}, segmentCount: {}", document.getDocId(), segmentCount);
-        DocumentChunkedEvent event = new DocumentChunkedEvent(this, document.getDocId(), document.getCurrentVersionId(), segmentCount);
+        DocumentChunkedEvent event = new DocumentChunkedEvent(this, document.getDocId(), versionId, segmentCount);
         eventPublisher.publishEvent(event);
     }
 

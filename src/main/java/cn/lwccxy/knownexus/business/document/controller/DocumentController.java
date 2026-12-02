@@ -1,5 +1,6 @@
 package cn.lwccxy.knownexus.business.document.controller;
 
+import cn.lwccxy.knownexus.business.document.domain.dto.DocumentSplitRequest;
 import cn.lwccxy.knownexus.business.document.entity.DocumentSplitParam;
 import cn.lwccxy.knownexus.business.document.entity.DocumentUploadParam;
 import cn.lwccxy.knownexus.business.document.entity.Document;
@@ -12,6 +13,7 @@ import cn.lwccxy.knownexus.business.document.service.impl.PdfProcessServiceImpl;
 import cn.lwccxy.knownexus.common.response.PageResponse;
 import cn.lwccxy.knownexus.common.response.Response;
 import cn.lwccxy.knownexus.system.auth.service.AuthService;
+import jakarta.validation.Valid;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -149,23 +151,18 @@ public class DocumentController {
     }
 
     /**
-     * 对文档进行切分
-     * 注意：此方法为手动触发切分接口，正常流程由事件驱动自动执行
+     * 手动提交指定版本的分块配置，事务提交后自动执行向量化。
      *
      * @param documentId 文档ID
+     * @param request 分块配置，省略版本 ID 时使用当前激活版本
      * @return 切分后的片段数量
      */
     @PostMapping("/split/{documentId}")
     public Response<Integer> splitDocument(@PathVariable Long documentId,
-                                 @RequestParam("splitType") String splitType,
-                                 @RequestParam("chunkSize") Integer chunkSize,
-                                 @RequestParam(value = "overlap", required = false) Integer overlap,
-                                 @RequestParam(value = "regex", required = false) String regex,
-                                 @RequestParam(value = "titleLevel", required = false) Integer titleLevel,
-                                 @RequestParam(value = "separator", required = false) String separator
-    ) {
-        Document document = documentService.getById(documentId);
-        return Response.success(documentProcessService.split(document, new DocumentSplitParam(splitType, chunkSize, overlap, titleLevel, separator, regex)));
+                                           @Valid @ModelAttribute DocumentSplitRequest request) {
+        DocumentSplitParam param = new DocumentSplitParam(request.getSplitType(), request.getChunkSize(),
+                request.getOverlap(), request.getTitleLevel(), request.getSeparator(), request.getRegex());
+        return Response.success(documentProcessService.splitVersion(documentId, request.getVersionId(), param));
     }
 
     /**
