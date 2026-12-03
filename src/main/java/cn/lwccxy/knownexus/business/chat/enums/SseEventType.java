@@ -23,7 +23,10 @@ public enum SseEventType {
     INTENT_RECOGNITION_START("intent_recognition_start", "意图识别开始"),
 
     /** 意图识别完成。 */
-    INTENT_RECOGNITION_COMPLETE("intent_recognition_complete", "意图识别完成");
+    INTENT_RECOGNITION_COMPLETE("intent_recognition_complete", "意图识别完成"),
+
+    /** RAG 引用列表。 */
+    REFERENCES("references", "RAG 引用");
 
     /** SSE 的事件名称，可用于事件的 name 和数据中的 type 字段。 */
     private final String eventName;

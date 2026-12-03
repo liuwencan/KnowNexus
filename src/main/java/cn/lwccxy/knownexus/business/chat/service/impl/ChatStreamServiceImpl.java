@@ -7,6 +7,7 @@ import cn.lwccxy.knownexus.business.chat.domain.vo.ChatStreamEvent;
 import cn.lwccxy.knownexus.business.chat.domain.vo.MessageVO;
 import cn.lwccxy.knownexus.business.chat.enums.ChatIntent;
 import cn.lwccxy.knownexus.business.chat.enums.ChatMessageRole;
+import cn.lwccxy.knownexus.business.chat.enums.SseEventType;
 import cn.lwccxy.knownexus.business.chat.exception.ChatErrorCode;
 import cn.lwccxy.knownexus.business.chat.mapper.ChatConversationMapper;
 import cn.lwccxy.knownexus.business.chat.service.ChatStreamService;
@@ -16,7 +17,9 @@ import cn.lwccxy.knownexus.business.document.service.DocumentSegmentService;
 import cn.lwccxy.knownexus.business.document.service.VectorStoreService;
 import cn.lwccxy.knownexus.common.exception.BizException;
 import cn.dev33.satoken.stp.StpUtil;
+import cn.lwccxy.knownexus.config.BgeScoringModel;
 import cn.lwccxy.knownexus.rag.*;
+import cn.lwccxy.knownexus.rag.model.RagReference;
 import com.alibaba.fastjson2.JSON;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -29,6 +32,7 @@ import dev.langchain4j.model.openai.OpenAiChatModel;
 import dev.langchain4j.model.openai.OpenAiEmbeddingModel;
 import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 import dev.langchain4j.model.output.TokenUsage;
+import dev.langchain4j.model.scoring.onnx.OnnxScoringModel;
 import dev.langchain4j.rag.DefaultRetrievalAugmentor;
 import dev.langchain4j.rag.RetrievalAugmentor;
 import dev.langchain4j.rag.content.aggregator.DefaultContentAggregator;
@@ -249,8 +253,18 @@ public class ChatStreamServiceImpl implements ChatStreamService {
 
             // 内容注入器
             ContentInjector contentInjector = new DefaultContentInjector();
+
+            OnnxScoringModel scoringModel = BgeScoringModel.getInstance();
             // 内容聚合器
-            DefaultContentAggregator contentAggregator = new DefaultContentAggregator();
+            KnowNexusHybridContentAggregator contentAggregator = new KnowNexusHybridContentAggregator(
+                    KnowNexusReRankingContentAggregator.builder()
+                            .scoringModel(scoringModel)
+                            .minScore(0.6)
+                            .maxResults(5)
+                            .querySelector(queryToContents -> queryToContents.keySet().iterator().next())
+                            .build(), emitter
+            );
+
 
             // 查询改写
             KnowNexusQueryTransformer knowNexusQueryTransformer = new KnowNexusQueryTransformer(emitter, titleChatModel);
@@ -294,9 +308,11 @@ public class ChatStreamServiceImpl implements ChatStreamService {
                         }
                         try {
                             int latencyMs = elapsedMillis(startedAt);
-                            // streamChat 返回文本增量，最终统计信息不在 Flux 中，因此仅保存回答正文和耗时。
+                            String referencesJson = JSON.toJSONString(contentAggregator.getReferences());
                             saveAssistantMessage(userId, conversationId, assistantMessageId,
-                                    answer.toString(), null, null, latencyMs, null, "COMPLETED");
+                                    answer.toString(), null, null, latencyMs, referencesJson, "COMPLETED");
+                            sendReferences(emitter, closed, conversationId, assistantMessageId,
+                                    contentAggregator.getReferences());
                             ChatStreamEvent complete = ChatStreamEvent.of("complete", conversationId);
                             complete.setMessageId(assistantMessageId);
                             complete.setDone(true);
@@ -318,8 +334,9 @@ public class ChatStreamServiceImpl implements ChatStreamService {
                         }
                         if (answer.length() > 0) {
                             try {
+                                String referencesJson = JSON.toJSONString(contentAggregator.getReferences());
                                 saveAssistantMessage(userId, conversationId, assistantMessageId,
-                                        answer.toString(), null, null, elapsedMillis(startedAt), null, "FAILED");
+                                        answer.toString(), null, null, elapsedMillis(startedAt), referencesJson, "FAILED");
                             } catch (Exception persistenceError) {
                                 log.error("RAG 流失败内容落库失败, conversationId={}", conversationId, persistenceError);
                             }
@@ -622,6 +639,22 @@ public class ChatStreamServiceImpl implements ChatStreamService {
             return null;
         }
         return JSON.toJSONString(java.util.List.of(Map.of("content", ragContext)));
+    }
+
+    /** 推送最终检索引用，事件在助手消息持久化后、complete 事件前发送。
+     *
+     * @param emitter SSE 输出通道
+     * @param closed 客户端连接状态
+     * @param conversationId 会话唯一标识
+     * @param messageId 助手消息唯一标识
+     * @param references 本轮检索引用
+     */
+    private void sendReferences(SseEmitter emitter, AtomicBoolean closed, String conversationId,
+                                String messageId, List<RagReference> references) {
+        ChatStreamEvent event = ChatStreamEvent.of(SseEventType.REFERENCES.getEventName(), conversationId);
+        event.setMessageId(messageId);
+        event.setReferences(references);
+        send(emitter, event, closed);
     }
 
     /**

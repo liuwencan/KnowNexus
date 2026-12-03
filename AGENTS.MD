@@ -21,8 +21,9 @@
 源码根包为 `src/main/java/cn/lwccxy/knownexus/`：
 
 - `business/`：知识库、文档、检索等业务模块。
-- `business/chat/`：会话、消息展示 CRUD 和 RAG 对话流式接口；`conversation` 与 `message` 分别提供 DTO/VO、Entity、Mapper、Service 和 Controller，`ChatController` 与 `ChatStreamService` 负责 SSE 流式生成及消息落库。
-- `rag/`：LangChain4j RAG 查询改写和检索编排适配；查询改写器从 `Query` 元数据读取会话记忆，保留原查询元数据并记录模型调用指标。
+- `business/document/`：文档上传、版本和分块处理；`domain/dto` 接收版本分块请求，分块事务提交后由 `DocumentAsyncConfiguration` 的专用线程池执行向量化，历史版本处理不得修改当前激活指针。
+- `business/chat/`：会话、消息展示 CRUD 和 RAG 对话流式接口；`conversation` 与 `message` 分别提供 DTO/VO、Entity、Mapper、Service 和 Controller，`ChatController` 与 `ChatStreamService` 负责 SSE 流式生成及消息落库。流式入口在请求线程校验身份并提交任务，完整 RAG 前置流程由 `ChatAsyncConfiguration` 的专用有界线程池执行，后台持久化显式沿用已认证的用户作用域。
+- `rag/`：LangChain4j RAG 意图识别、查询改写和检索编排适配；前置识别器使用当前问题与已认证会话最近十条消息，校验 `intent`、`reasoning`、`confidence` 三字段 JSON，失败时继续知识检索。`CHAT` 分支按既有 SSE 协议推送固定回答并落库，随后失效会话记忆缓存；`KNOWLEDGE_RETRIEVAL` 分支继续原有 RAG 流程。查询改写器从 `Query` 元数据读取会话记忆，保留原查询元数据并记录模型调用指标。
 - `system/`：用户、角色、部门和认证等系统模块；按数据库表职责拆分：`system/auth/` 负责注册、登录、登出、当前用户会话及跨模块授权策略，`system/user/` 负责 `users` 和 `user_roles`，`system/role/` 负责 `roles` 和 `role_departments`，`system/department/` 负责 `departments`。各表模块分别提供自己的 Entity、Mapper、DTO/VO、Service 和 Controller；跨表关联放在主要实体归属模块中维护。
 - `common/response/`：统一响应对象，如 `Response`、`PageResponse`。
 - `common/exception/`：业务异常及异常接口。

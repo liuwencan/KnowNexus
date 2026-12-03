@@ -1,6 +1,9 @@
 package cn.lwccxy.knownexus.business.chat.domain.vo;
 
+import cn.lwccxy.knownexus.rag.model.RagReference;
 import lombok.Data;
+
+import java.util.List;
 
 /** SSE 流事件；前端根据 type 区分开始、增量、完成和错误状态。 */
 @Data
@@ -16,6 +19,7 @@ public class ChatStreamEvent {
     private String modelName;
     private Integer latencyMs;
     private String ragReferences;
+    private List<RagReference> references;
     private String errorCode;
     private String message;
 
