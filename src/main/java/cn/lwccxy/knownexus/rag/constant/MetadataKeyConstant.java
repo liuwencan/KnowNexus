@@ -37,11 +37,6 @@ public class MetadataKeyConstant {
     public static final String HEADER_LEVEL = "headerLevel";
 
     /**
-     * 访问权限
-     */
-    public static final String ACCESSIBLE_BY = "accessibleBy";
-
-    /**
      * 文件地址
      */
     public static final String URL = "url";

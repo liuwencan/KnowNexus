@@ -364,7 +364,7 @@ public class DocumentProcessServiceImpl implements DocumentProcessService {
      * @param versionRecord 实际被分块的版本
      * @param metadata 元数据
      * @param documentSegment 当前分块
-     * @return 包含目标版本和访问范围的元数据 JSON
+     * @return 包含目标版本信息且不含旧访问范围字段的元数据 JSON
      */
     private static String enrichMetadata(Document document, DocumentVersion versionRecord, Metadata metadata, DocumentSegment documentSegment) {
         metadata.put(MetadataKeyConstant.DOC_ID, document.getDocId());
@@ -375,7 +375,7 @@ public class DocumentProcessServiceImpl implements DocumentProcessService {
         }
         metadata.put(MetadataKeyConstant.VERSION, versionRecord.getVersionId());
         Map<String, Object> metadataMap = metadata.toMap();
-        metadataMap.put(MetadataKeyConstant.ACCESSIBLE_BY, document.getAccessibleBy());
+        metadataMap.remove("accessibleBy");
 
         return JSON.toJSONString(metadataMap);
     }
