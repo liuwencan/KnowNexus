@@ -5,6 +5,7 @@ import cn.lwccxy.knownexus.business.chat.domain.dto.MessageCreateRequest;
 import cn.lwccxy.knownexus.business.chat.domain.entity.ChatConversation;
 import cn.lwccxy.knownexus.business.chat.domain.vo.ChatStreamEvent;
 import cn.lwccxy.knownexus.business.chat.domain.vo.MessageVO;
+import cn.lwccxy.knownexus.business.chat.enums.ChatIntent;
 import cn.lwccxy.knownexus.business.chat.enums.ChatMessageRole;
 import cn.lwccxy.knownexus.business.chat.exception.ChatErrorCode;
 import cn.lwccxy.knownexus.business.chat.mapper.ChatConversationMapper;
@@ -63,11 +64,13 @@ import java.util.concurrent.CompletableFuture;
 import static cn.lwccxy.knownexus.config.ElasticSearchConfiguration.INDEX_NAME;
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 
-/** LangChain4j 流式问答实现；专用线程池执行 RAG 前置流程，模型回调线程只负责增量推送和最终消息落库。 */
+/** 流式问答实现；专用线程池执行意图识别，闲聊固定回复，知识检索交给 LangChain4j RAG 流程。 */
 @Slf4j
 @Service
 public class ChatStreamServiceImpl implements ChatStreamService {
     private static final long SSE_TIMEOUT_MILLIS = 10 * 60 * 1000L;
+    private static final String CHAT_FIXED_REPLY = "你好，我是 KnowNexus 企业内部知识库助手，"
+            + "可以帮你查找内部文档、解答知识问题、总结资料或对比文档。请告诉我你想查询的具体内容。";
     private static final String RAG_SYSTEM_PROMPT = "你是 KnowNexus 知识库问答助手。请优先依据提供的知识库上下文回答问题；"
             + "如果上下文不足，请明确说明无法从知识库确认，不要编造事实。回答要简洁、准确，并保留必要的 Markdown 格式。";
 
@@ -138,7 +141,7 @@ public class ChatStreamServiceImpl implements ChatStreamService {
     }
 
     /**
-     * 启动一次 RAG 流式问答，先持久化 USER 消息，完成后新增 ASSISTANT 消息。
+     * 启动一次带前置意图识别的流式问答，先持久化 USER 消息，完成后新增 ASSISTANT 消息。
      * 请求线程仅完成身份校验和任务提交，耗时流程交给聊天专用线程池。
      *
      * @param request 用户问题、会话标识和 RAG 选项
@@ -162,7 +165,7 @@ public class ChatStreamServiceImpl implements ChatStreamService {
         emitter.onError(error -> closed.set(true));
 
         try {
-            // 完整迁移 RAG 前置流程，确保查询改写、路由和检索不会延迟 emitter 返回。
+            // 意图识别及 RAG 前置流程均交给专用线程，避免模型和检索调用延迟 emitter 返回。
             chatStreamExecutor.execute(() -> executeStream(request, userId, conversationId, emitter, closed, finished));
         } catch (RejectedExecutionException ex) {
             log.warn("聊天线程池已满或正在关闭, conversationId={}", conversationId);
@@ -172,14 +175,14 @@ public class ChatStreamServiceImpl implements ChatStreamService {
     }
 
     /**
-     * 在专用线程执行原有 RAG 流程；用户消息先提交，助手消息仍由模型终态回调持久化。
+     * 在专用线程先识别意图；闲聊保存固定回答后结束，知识检索继续原有 RAG 流程。
      *
      * @param request 用户问题、会话标识和 RAG 选项
      * @param userId 请求线程校验后的用户标识，所有持久化沿用该用户作用域
      * @param conversationId 归一化后的会话标识
      * @param emitter 已交由请求线程返回的 SSE 输出通道
      * @param closed 客户端连接状态
-     * @param finished 模型流终态标识，防止重复落库和结束通知
+     * @param finished 流终态标识，防止重复落库和结束通知
      */
     private void executeStream(ChatStreamRequest request, String userId, String conversationId,
                                SseEmitter emitter, AtomicBoolean closed, AtomicBoolean finished) {
@@ -191,6 +194,32 @@ public class ChatStreamServiceImpl implements ChatStreamService {
 
             // 1. 会话创建: 校验会话 ID 是否存在；新会话先使用问题前 8 个字符作为标题，再异步改写标题并持久化。
             initializeConversation(userId, conversationId, request.getContent());
+
+            // 先在原请求主体的权限范围内读取历史，再写入当前问题，避免将当前问题重复传给识别器。
+            List<MessageVO> history = messageService.recentForUser(userId, conversationId, 10);
+            String assistantMessageId = UUID.randomUUID().toString().replace("-", "");
+            MessageCreateRequest userMessageRequest = toUserMessageRequest(request);
+            messageService.createForUser(userId, conversationId, userMessageRequest);
+            ChatStreamEvent start = ChatStreamEvent.of("start", conversationId);
+            start.setUserMessageId(userMessageRequest.getMessageId());
+            start.setMessageId(assistantMessageId);
+            start.setDone(false);
+            send(emitter, start, closed);
+            if (closed.get()) {
+                return;
+            }
+
+            // 意图识别先于任何 RAG 组装；仅合法的 CHAT 结果允许短路后续模型和检索调用。
+            long intentStartedAt = System.nanoTime();
+            var intentResult = new KnowNexusIntentRecognizer(titleChatModel, emitter).recognize(request.getContent(), history);
+            if (closed.get()) {
+                return;
+            }
+            if (intentResult.intent() == ChatIntent.CHAT) {
+                completeChatReply(userId, conversationId, assistantMessageId,
+                        emitter, closed, finished, intentStartedAt);
+                return;
+            }
 
             // 2. ============= 使用Langchain4j提供的模块化RAG来组装RAG的各个流程 ===============
             Filter accessibleByFilter =  metadataKey("ACCESSIBLE_BY").isEqualTo(RoleEnum.VISITOR.name());
@@ -244,19 +273,7 @@ public class ChatStreamServiceImpl implements ChatStreamService {
                     .retrievalAugmentor(retrievalAugmentor)
                     .build();
 
-            String assistantMessageId = UUID.randomUUID().toString().replace("-", "");
-
             // ========== 核心对话逻辑 =============
-            MessageCreateRequest userMessageRequest = toUserMessageRequest(request);
-            messageService.createForUser(userId, conversationId, userMessageRequest);
-            ChatStreamEvent start = ChatStreamEvent.of("start", conversationId);
-            start.setUserMessageId(userMessageRequest.getMessageId());
-            start.setMessageId(assistantMessageId);
-            start.setDone(false);
-            send(emitter, start, closed);
-            if (closed.get()) {
-                return;
-            }
             StringBuilder answer = new StringBuilder();
             long startedAt = System.nanoTime();
             knowNexusChatAiService.streamChat(conversationId, request.getContent())
@@ -317,6 +334,49 @@ public class ChatStreamServiceImpl implements ChatStreamService {
         } catch (Exception ex) {
             log.error("启动流式问答失败, conversationId={}", request.getConversationId(), ex);
             sendFailure(emitter, closed, finished, request.getConversationId(), null, ChatErrorCode.STREAM_FAILED);
+        }
+    }
+
+    /**
+     * 保存并推送闲聊固定回答，通过同一终态标识保证只结束一次，不执行后续 RAG。
+     *
+     * @param userId 请求线程捕获的已认证主体，后台落库不得重新读取登录上下文
+     * @param conversationId 已完成归属校验的会话标识
+     * @param assistantMessageId 与开始事件关联的助手消息标识
+     * @param emitter SSE 输出通道
+     * @param closed 连接关闭状态
+     * @param finished 流终态标识
+     * @param startedAt 意图识别开始时的纳秒值
+     */
+    private void completeChatReply(String userId, String conversationId, String assistantMessageId,
+                                   SseEmitter emitter, AtomicBoolean closed, AtomicBoolean finished, long startedAt) {
+        if (!finished.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            int latencyMs = elapsedMillis(startedAt);
+            saveAssistantMessage(userId, conversationId, assistantMessageId,
+                    CHAT_FIXED_REPLY, null, null, latencyMs, null, "COMPLETED");
+            // 闲聊未经过 AiServices，写库后失效旧记忆缓存，下一轮从数据库恢复完整对话。
+            databaseChatMemoryStore.evictCache(conversationId);
+            ChatStreamEvent delta = ChatStreamEvent.of("delta", conversationId);
+            delta.setMessageId(assistantMessageId);
+            delta.setDelta(CHAT_FIXED_REPLY);
+            delta.setDone(false);
+            send(emitter, delta, closed);
+            ChatStreamEvent complete = ChatStreamEvent.of("complete", conversationId);
+            complete.setMessageId(assistantMessageId);
+            complete.setDone(true);
+            complete.setLatencyMs(latencyMs);
+            if (!closed.get()) {
+                send(emitter, complete, closed);
+                emitter.complete();
+            }
+        } catch (Exception ex) {
+            log.error("闲聊固定回答处理失败, conversationId={}, exceptionType={}",
+                    conversationId, ex.getClass().getSimpleName());
+            sendFailureEvent(emitter, closed, conversationId, assistantMessageId,
+                    ChatErrorCode.STREAM_FAILED.getErrorCode(), ChatErrorCode.STREAM_FAILED.getErrorMessage());
         }
     }
 

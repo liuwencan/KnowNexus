@@ -17,7 +17,13 @@ public enum SseEventType {
     QUERY_ROUTE_START("query_route_start", "查询路由开始"),
 
     /** 查询路由完成。 */
-    QUERY_ROUTE_COMPLETE("query_route_complete", "查询路由完成");
+    QUERY_ROUTE_COMPLETE("query_route_complete", "查询路由完成"),
+
+    /** 意图识别开始。 */
+    INTENT_RECOGNITION_START("intent_recognition_start", "意图识别开始"),
+
+    /** 意图识别完成。 */
+    INTENT_RECOGNITION_COMPLETE("intent_recognition_complete", "意图识别完成");
 
     /** SSE 的事件名称，可用于事件的 name 和数据中的 type 字段。 */
     private final String eventName;
