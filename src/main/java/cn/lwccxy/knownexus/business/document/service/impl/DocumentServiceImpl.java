@@ -9,6 +9,7 @@ import cn.lwccxy.knownexus.business.document.entity.DocumentVersion;
 import cn.lwccxy.knownexus.business.document.entity.DocumentSegment;
 import cn.lwccxy.knownexus.business.document.event.DocumentInvalidatedEvent;
 import cn.lwccxy.knownexus.business.document.mapper.DocumentMapper;
+import cn.lwccxy.knownexus.business.document.mapper.DocumentAclMapper;
 import cn.lwccxy.knownexus.business.document.mapper.DocumentVersionMapper;
 import cn.lwccxy.knownexus.business.document.mapper.DocumentSegmentMapper;
 import cn.lwccxy.knownexus.business.document.service.*;
@@ -47,6 +48,9 @@ public class DocumentServiceImpl extends ServiceImpl<DocumentMapper, Document> i
 
     @Autowired
     private DocumentMapper documentMapper;
+
+    @Autowired
+    private DocumentAclMapper documentAclMapper;
 
     @Autowired
     private DocumentVersionService documentVersionService;
@@ -97,6 +101,9 @@ public class DocumentServiceImpl extends ServiceImpl<DocumentMapper, Document> i
         // 删除该文档对应的 DATA_QUERY 动态物理表
         dropDataQueryTableIfExists(docId);
 
+        // 外键约束要求先清理文档访问授权规则。
+        documentAclMapper.deleteByDocId(docId);
+
         // 物理删除该文档的所有版本记录
         documentVersionMapper.physicalDeleteByDocId(docId);
 
@@ -130,6 +137,9 @@ public class DocumentServiceImpl extends ServiceImpl<DocumentMapper, Document> i
         for (Long docId : docIds) {
             dropDataQueryTableIfExists(docId);
         }
+
+        // 批量删除前先清理 ACL，避免文档外键阻止物理删除。
+        documentAclMapper.deleteByDocIds(docIds);
 
         // 物理删除这些文档的所有版本记录
         documentVersionMapper.physicalDeleteByDocIds(docIds);

@@ -16,6 +16,8 @@ import dev.langchain4j.store.embedding.EmbeddingSearchResult;
 import dev.langchain4j.store.embedding.elasticsearch.*;
 import dev.langchain4j.store.embedding.filter.Filter;
 import dev.langchain4j.store.embedding.filter.comparison.IsEqualTo;
+import dev.langchain4j.store.embedding.filter.comparison.IsIn;
+import dev.langchain4j.store.embedding.filter.logical.And;
 import dev.langchain4j.store.embedding.filter.logical.Or;
 import org.elasticsearch.client.RestClient;
 import org.jetbrains.annotations.NotNull;
@@ -28,6 +30,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 import static cn.lwccxy.knownexus.rag.constant.MetadataKeyConstant.BROTHER_CHUNK_ID;
+import static cn.lwccxy.knownexus.rag.constant.MetadataKeyConstant.DOC_ID;
 import static cn.lwccxy.knownexus.rag.constant.MetadataKeyConstant.PARENT_CHUNK_ID;
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 import static java.util.stream.Collectors.toList;
@@ -181,7 +184,11 @@ public class KnowNexusElasticsearchContentRetriever extends AbstractElasticsearc
                     finalContents.addAll(cachedBrotherDocs);
                 } else {
                     // 未命中缓存，按 brotherChunkId 过滤检索兄弟分段
+                    // 兄弟分段扩展必须沿用主检索的 ACL，不能因扩展查询绕过文档权限。
                     Filter brotherFilter = metadataKey(BROTHER_CHUNK_ID).isEqualTo(brotherChunkId);
+                    if (filter != null) {
+                        brotherFilter = brotherFilter.and(filter);
+                    }
                     request = EmbeddingSearchRequest.builder()
                             .filter(brotherFilter)
                             .build();
@@ -229,13 +236,8 @@ public class KnowNexusElasticsearchContentRetriever extends AbstractElasticsearc
     /**
      * 执行全文检索查询。默认的全文搜索不支持filter，所以需要定制
      * <p>
-     * 根据权限过滤条件决定查询策略：
-     * <ul>
-     *   <li>无权限过滤（accessibleValues 为空）：使用简单的 match 查询，仅对 text 字段进行全文匹配</li>
-     *   <li>有权限过滤（accessibleValues 非空）：使用 bool 查询，
-     *       must 子句对 text 字段全文匹配，filter 子句通过 terms 查询限定 metadata.accessibleBy 字段，
-     *       确保只返回当前用户有权访问的文档</li>
-     * </ul>
+     * 使用 bool 查询对 text 做全文匹配，并强制以 metadata.docId terms 条件过滤授权文档。
+     * 缺少可识别的 ACL 文档 ID 时直接返回空结果，确保权限判断失败关闭。
      * 查询结果转换为 Content 列表，携带 SCORE 和 EMBEDDING_ID 元数据。
      *
      * @param query 查询对象，包含检索文本
@@ -244,21 +246,20 @@ public class KnowNexusElasticsearchContentRetriever extends AbstractElasticsearc
     @NotNull
     private List<Content> doFullTextQuery(Query query) {
         try {
-            // 从 Filter 树中提取所有 IsEqualTo 的 value，用于权限过滤
-            List<String> accessibleValues = extractFilterValues(filter);
+            // 全文查询只接受 docId ACL 过滤；缺少可识别过滤时默认返回空结果。
+            List<Object> accessibleDocIds = extractFilterValues(filter, DOC_ID);
+            if (accessibleDocIds.isEmpty()) {
+                return List.of();
+            }
 
             SearchResponse<Document> response = client.search(
                     s -> s.index(indexName)
-                            .query(q -> accessibleValues.isEmpty()
-                                    // 无权限过滤：简单 match 查询
-                                    ? q.match(m -> m.field("text").query(query.text()))
-                                    // 有权限过滤：bool 查询 = must(全文匹配) + filter(权限过滤)
-                                    : q.bool(b -> b
+                            .query(q -> q.bool(b -> b
                                     .must(m -> m.match(mm -> mm.field("text").query(query.text())))
                                     .filter(f -> f.terms(t -> t
-                                            .field("metadata.accessibleBy")
-                                            .terms(tv -> tv.value(accessibleValues.stream()
-                                                    .map(co.elastic.clients.elasticsearch._types.FieldValue::of)
+                                            .field("metadata.docId")
+                                            .terms(tv -> tv.value(accessibleDocIds.stream()
+                                                    .map(this::toFieldValue)
                                                     .toList())))))),
                     Document.class);
 
@@ -292,29 +293,58 @@ public class KnowNexusElasticsearchContentRetriever extends AbstractElasticsearc
     }
 
     /**
-     * 递归遍历 langchain4j Filter 树，提取所有 IsEqualTo 的 value 字符串列表。
-     * <p>
-     * 支持 Or(IsEqualTo, ...) 结构，适配权限过滤场景。
+     * 从 Filter 树中提取指定元数据键的等值或集合匹配值。
+     * 支持 And/Or 组合；ACL 使用 docId 的 IsIn 条件。
+     *
+     * @param filter LangChain4j 元数据过滤树
+     * @param key 需要提取的元数据键
+     * @return 可用于 ES terms 查询的过滤值
      */
-    private List<String> extractFilterValues(Filter filter) {
-        List<String> values = new ArrayList<>();
-        collectFilterValues(filter, values);
+    private List<Object> extractFilterValues(Filter filter, String key) {
+        List<Object> values = new ArrayList<>();
+        collectFilterValues(filter, key, values);
         return values;
     }
 
-    private void collectFilterValues(Filter filter, List<String> values) {
+    /**
+     * 递归收集指定元数据键的过滤值。
+     *
+     * @param filter 当前过滤节点
+     * @param key 需要匹配的元数据键
+     * @param values 收集结果
+     */
+    private void collectFilterValues(Filter filter, String key, List<Object> values) {
         if (filter == null) {
             return;
         }
         if (filter instanceof IsEqualTo isEqualTo) {
-            Object value = isEqualTo.comparisonValue();
-            if (value != null) {
-                values.add(value.toString());
+            if (key.equals(isEqualTo.key()) && isEqualTo.comparisonValue() != null) {
+                values.add(isEqualTo.comparisonValue());
             }
+        } else if (filter instanceof IsIn isIn) {
+            if (key.equals(isIn.key())) {
+                values.addAll(isIn.comparisonValues());
+            }
+        } else if (filter instanceof And and) {
+            collectFilterValues(and.left(), key, values);
+            collectFilterValues(and.right(), key, values);
         } else if (filter instanceof Or or) {
-            collectFilterValues(or.left(), values);
-            collectFilterValues(or.right(), values);
+            collectFilterValues(or.left(), key, values);
+            collectFilterValues(or.right(), key, values);
         }
+    }
+
+    /**
+     * 将 ACL 文档 ID 转为 ES terms 查询值，兼容 MyBatis 返回的 Long 与字符串元数据。
+     *
+     * @param value ACL 过滤值
+     * @return Elasticsearch 字段值
+     */
+    private co.elastic.clients.elasticsearch._types.FieldValue toFieldValue(Object value) {
+        if (value instanceof Number number) {
+            return co.elastic.clients.elasticsearch._types.FieldValue.of(number.longValue());
+        }
+        return co.elastic.clients.elasticsearch._types.FieldValue.of(String.valueOf(value));
     }
 
     public static KnowNexusElasticsearchContentRetriever.Builder builder() {

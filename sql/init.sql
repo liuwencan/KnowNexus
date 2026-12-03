@@ -68,18 +68,14 @@ DROP TABLE IF EXISTS `document_acl`;
 CREATE TABLE `document_acl`  (
                                  `id` bigint NOT NULL AUTO_INCREMENT,
                                  `doc_id` bigint NOT NULL,
-                                 `principal_type` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT 'USER, DEPT, GROUP, ROLE, ORG',
-                                 `principal_id` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL,
-                                 `action` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT 'READ',
-                                 `effect` varchar(8) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT 'ALLOW',
-                                 `include_children` tinyint NOT NULL DEFAULT 0,
-                                 `valid_from` datetime NULL DEFAULT NULL,
-                                 `valid_to` datetime NULL DEFAULT NULL,
+                                 `principal_type` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT 'USER, DEPT, ROLE',
+                                 `principal_id` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT '授权主体ID',
+                                 `department_scope` enum('SELF_ONLY','SELF_AND_CHILDREN') CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT 'SELF_ONLY' COMMENT '部门范围：仅本部门或包含子部门',
                                  `created_by` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NULL DEFAULT NULL,
-                                 `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                                 `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '授权创建时间',
                                  PRIMARY KEY (`id`) USING BTREE,
-                                 UNIQUE INDEX `uk_doc_principal_action`(`doc_id` ASC, `principal_type` ASC, `principal_id` ASC, `action` ASC) USING BTREE,
-                                 INDEX `idx_principal`(`principal_type` ASC, `principal_id` ASC, `action` ASC) USING BTREE,
+                                 UNIQUE INDEX `uk_doc_principal`(`doc_id` ASC, `principal_type` ASC, `principal_id` ASC) USING BTREE,
+                                 INDEX `idx_principal`(`principal_type` ASC, `principal_id` ASC) USING BTREE,
                                  CONSTRAINT `fk_acl_doc` FOREIGN KEY (`doc_id`) REFERENCES `document` (`doc_id`) ON DELETE RESTRICT ON UPDATE RESTRICT
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci ROW_FORMAT = Dynamic;
 

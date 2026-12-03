@@ -12,8 +12,8 @@ import cn.lwccxy.knownexus.business.chat.exception.ChatErrorCode;
 import cn.lwccxy.knownexus.business.chat.mapper.ChatConversationMapper;
 import cn.lwccxy.knownexus.business.chat.service.ChatStreamService;
 import cn.lwccxy.knownexus.business.chat.service.MessageService;
-import cn.lwccxy.knownexus.business.document.constant.RoleEnum;
 import cn.lwccxy.knownexus.business.document.service.DocumentSegmentService;
+import cn.lwccxy.knownexus.business.document.service.DocumentAuthorizationService;
 import cn.lwccxy.knownexus.business.document.service.VectorStoreService;
 import cn.lwccxy.knownexus.common.exception.BizException;
 import cn.dev33.satoken.stp.StpUtil;
@@ -66,6 +66,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.CompletableFuture;
 
 import static cn.lwccxy.knownexus.config.ElasticSearchConfiguration.INDEX_NAME;
+import static cn.lwccxy.knownexus.rag.constant.MetadataKeyConstant.DOC_ID;
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 
 /** 流式问答实现；专用线程池执行意图识别，闲聊固定回复，知识检索交给 LangChain4j RAG 流程。 */
@@ -92,6 +93,9 @@ public class ChatStreamServiceImpl implements ChatStreamService {
     private OpenAiEmbeddingModel openAiEmbeddingModel;
     @Autowired
     private DocumentSegmentService documentSegmentService;
+
+    @Autowired
+    private DocumentAuthorizationService documentAuthorizationService;
 
     @Autowired
     @Qualifier("chatStreamExecutor")
@@ -226,7 +230,11 @@ public class ChatStreamServiceImpl implements ChatStreamService {
             }
 
             // 2. ============= 使用Langchain4j提供的模块化RAG来组装RAG的各个流程 ===============
-            Filter accessibleByFilter =  metadataKey("ACCESSIBLE_BY").isEqualTo(RoleEnum.VISITOR.name());
+            // ACL 在检索前实时计算；空集合使用不可能的正数 ID，确保默认拒绝而不是退化为无过滤查询。
+            List<Long> accessibleDocIds = documentAuthorizationService.findAccessibleDocumentIds(Long.parseLong(userId));
+            Filter documentAccessFilter = accessibleDocIds.isEmpty()
+                    ? metadataKey(DOC_ID).isEqualTo(-1L)
+                    : metadataKey(DOC_ID).isIn(accessibleDocIds);
             // 全文检索
             KnowNexusElasticsearchContentRetriever fullTextRetriever = KnowNexusElasticsearchContentRetriever.builder()
                     .configuration(ElasticsearchConfigurationFullText.builder().build())
@@ -234,7 +242,7 @@ public class ChatStreamServiceImpl implements ChatStreamService {
                     .embeddingModel(openAiEmbeddingModel)
                     .knowledgeSegmentService(documentSegmentService)
                     .indexName(INDEX_NAME)
-                    .filter(accessibleByFilter)
+                    .filter(documentAccessFilter)
                     .maxResults(5)
                     .emitter(emitter)
                     .build();
@@ -247,7 +255,7 @@ public class ChatStreamServiceImpl implements ChatStreamService {
                     .restClient(restClient)
                     .indexName(INDEX_NAME)
                     .knowledgeSegmentService(documentSegmentService)
-                    .filter(accessibleByFilter)
+                    .filter(documentAccessFilter)
                     .emitter(emitter)
                     .build();
 
