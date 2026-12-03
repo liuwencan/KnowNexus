@@ -19,6 +19,7 @@ public class ChatStreamRequest {
     @Size(max = 10000)
     private String content;
 
+    /** 必填的会话标识；同一会话持续复用，与单条消息的 messageId 相互独立。 */
     @NotBlank
     @Size(max = 64)
     private String conversationId;

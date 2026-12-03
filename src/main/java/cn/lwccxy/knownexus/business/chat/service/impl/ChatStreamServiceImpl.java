@@ -24,6 +24,7 @@ import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.chat.response.ChatResponse;
+import dev.langchain4j.model.openai.OpenAiChatModel;
 import dev.langchain4j.model.openai.OpenAiEmbeddingModel;
 import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 import dev.langchain4j.model.output.TokenUsage;
@@ -41,8 +42,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.elasticsearch.client.RestClient;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -52,6 +55,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.CompletableFuture;
@@ -59,7 +63,7 @@ import java.util.concurrent.CompletableFuture;
 import static cn.lwccxy.knownexus.config.ElasticSearchConfiguration.INDEX_NAME;
 import static dev.langchain4j.store.embedding.filter.MetadataFilterBuilder.metadataKey;
 
-/** LangChain4j 流式问答实现；模型回调线程只负责增量推送和最终消息落库。 */
+/** LangChain4j 流式问答实现；专用线程池执行 RAG 前置流程，模型回调线程只负责增量推送和最终消息落库。 */
 @Slf4j
 @Service
 public class ChatStreamServiceImpl implements ChatStreamService {
@@ -72,6 +76,7 @@ public class ChatStreamServiceImpl implements ChatStreamService {
     private final VectorStoreService vectorStoreService;
     private final ChatConversationMapper conversationMapper;
     private final ChatModel titleChatModel;
+
     @Autowired
     private DatabaseChatMemoryStore databaseChatMemoryStore;
     @Autowired
@@ -81,50 +86,35 @@ public class ChatStreamServiceImpl implements ChatStreamService {
     @Autowired
     private DocumentSegmentService documentSegmentService;
 
+    @Autowired
+    @Qualifier("chatStreamExecutor")
+    private ThreadPoolTaskExecutor chatStreamExecutor;
+
     @Value("${langchain4j.open-ai.chat-model.api-key}")
     private String chatModelApiKey;
 
     @Value("${langchain4j.open-ai.chat-model.base-url}")
     private String chatModelBaseUrl;
 
-
-
     /**
      * RAG 对话生成专用 ChatModel，使用更强的模型和较低温度以提升回答质量
      */
-    private StreamingChatModel ragChatModel;
+    private final StreamingChatModel ragChatModel;
 
     @PostConstruct
     public void init() {
-        ragChatModel = OpenAiStreamingChatModel.builder()
-                .apiKey(chatModelApiKey)
-                .baseUrl(chatModelBaseUrl)
-                .modelName("qwen3.6-plus")
-                .logRequests(true)
-                .temperature(0.2)
-                .topP(0.9)
-                .customParameters(Map.of("enable_thinking", false))
-                .build();
+//        ragChatModel = OpenAiStreamingChatModel.builder()
+//                .apiKey("sk-studio-ba05182380004560ae879303003e599e")
+//                .baseUrl("https://api.ant-ling.com/v1")
+//                .modelName("Ling-3.1-flash")
+//                .logRequests(true)
+//                .temperature(0.2)
+//                .topP(0.9)
+//                .customParameters(Map.of("enable_thinking", false))
+//                .build();
 
 //        intentRecognitionService = AiServices.builder(IntentRecognitionService.class).chatModel(chatModel)
 //                .chatMemoryProvider(memoryId -> MessageWindowChatMemory.builder().id(memoryId).maxMessages(10).chatMemoryStore(databaseChatMemoryStore).build()).build();
-    }
-
-
-    /**
-     * 构造基础流式问答服务，保留旧版直接实例化方式。
-     *
-     * @param streamingChatModel LangChain4j 流式模型
-     * @param messageService 消息持久化服务
-     * @param vectorStoreService 知识库检索服务
-     */
-    public ChatStreamServiceImpl(StreamingChatModel streamingChatModel, MessageService messageService,
-                                 VectorStoreService vectorStoreService) {
-        this.streamingChatModel = streamingChatModel;
-        this.messageService = messageService;
-        this.vectorStoreService = vectorStoreService;
-        this.conversationMapper = null;
-        this.titleChatModel = null;
     }
 
     /**
@@ -134,39 +124,72 @@ public class ChatStreamServiceImpl implements ChatStreamService {
      * @param messageService 消息持久化服务
      * @param vectorStoreService 知识库检索服务
      * @param conversationMapper 会话持久化接口
-     * @param titleChatModelProvider 用于标题改写的普通聊天模型提供器
      */
     @Autowired
-    public ChatStreamServiceImpl(StreamingChatModel streamingChatModel, MessageService messageService,
+    public ChatStreamServiceImpl(@Qualifier("ragModel") StreamingChatModel streamingChatModel, MessageService messageService,
                                  VectorStoreService vectorStoreService, ChatConversationMapper conversationMapper,
-                                 ObjectProvider<ChatModel> titleChatModelProvider) {
+                                 @Qualifier("lightWeightModel") ChatModel chatModel) {
         this.streamingChatModel = streamingChatModel;
         this.messageService = messageService;
         this.vectorStoreService = vectorStoreService;
         this.conversationMapper = conversationMapper;
-        this.titleChatModel = titleChatModelProvider.getIfAvailable();
+        this.titleChatModel = chatModel;
+        this.ragChatModel = streamingChatModel;
     }
 
     /**
      * 启动一次 RAG 流式问答，先持久化 USER 消息，完成后新增 ASSISTANT 消息。
+     * 请求线程仅完成身份校验和任务提交，耗时流程交给聊天专用线程池。
      *
      * @param request 用户问题、会话标识和 RAG 选项
      * @return SSE 输出通道
      */
     @Override
     public SseEmitter stream(ChatStreamRequest request) {
+        // 在请求线程校验身份并固定用户作用域，后台任务不得依赖请求线程的 Sa-Token 上下文。
+        StpUtil.checkLogin();
+        String userId = StpUtil.getLoginIdAsString();
+        String conversationId = request.getConversationId().trim();
+
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MILLIS);
         AtomicBoolean closed = new AtomicBoolean(false);
         AtomicBoolean finished = new AtomicBoolean(false);
         emitter.onCompletion(() -> closed.set(true));
-        emitter.onTimeout(() -> closed.set(true));
+        emitter.onTimeout(() -> {
+            closed.set(true);
+            emitter.complete();
+        });
+        emitter.onError(error -> closed.set(true));
 
         try {
-            StpUtil.checkLogin();
-            String userId = StpUtil.getLoginIdAsString();
+            // 完整迁移 RAG 前置流程，确保查询改写、路由和检索不会延迟 emitter 返回。
+            chatStreamExecutor.execute(() -> executeStream(request, userId, conversationId, emitter, closed, finished));
+        } catch (RejectedExecutionException ex) {
+            log.warn("聊天线程池已满或正在关闭, conversationId={}", conversationId);
+            sendFailure(emitter, closed, finished, conversationId, null, ChatErrorCode.STREAM_FAILED);
+        }
+        return emitter;
+    }
+
+    /**
+     * 在专用线程执行原有 RAG 流程；用户消息先提交，助手消息仍由模型终态回调持久化。
+     *
+     * @param request 用户问题、会话标识和 RAG 选项
+     * @param userId 请求线程校验后的用户标识，所有持久化沿用该用户作用域
+     * @param conversationId 归一化后的会话标识
+     * @param emitter 已交由请求线程返回的 SSE 输出通道
+     * @param closed 客户端连接状态
+     * @param finished 模型流终态标识，防止重复落库和结束通知
+     */
+    private void executeStream(ChatStreamRequest request, String userId, String conversationId,
+                               SseEmitter emitter, AtomicBoolean closed, AtomicBoolean finished) {
+        try {
+            // 排队期间已断开的连接不再启动数据库及模型任务。
+            if (closed.get()) {
+                return;
+            }
 
             // 1. 会话创建: 校验会话 ID 是否存在；新会话先使用问题前 8 个字符作为标题，再异步改写标题并持久化。
-            String conversationId = request.getConversationId().trim();
             initializeConversation(userId, conversationId, request.getContent());
 
             // 2. ============= 使用Langchain4j提供的模块化RAG来组装RAG的各个流程 ===============
@@ -231,6 +254,9 @@ public class ChatStreamServiceImpl implements ChatStreamService {
             start.setMessageId(assistantMessageId);
             start.setDone(false);
             send(emitter, start, closed);
+            if (closed.get()) {
+                return;
+            }
             StringBuilder answer = new StringBuilder();
             long startedAt = System.nanoTime();
             knowNexusChatAiService.streamChat(conversationId, request.getContent())
@@ -292,7 +318,6 @@ public class ChatStreamServiceImpl implements ChatStreamService {
             log.error("启动流式问答失败, conversationId={}", request.getConversationId(), ex);
             sendFailure(emitter, closed, finished, request.getConversationId(), null, ChatErrorCode.STREAM_FAILED);
         }
-        return emitter;
     }
 
     /**

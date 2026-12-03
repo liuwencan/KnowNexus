@@ -1,5 +1,6 @@
 package cn.lwccxy.knownexus.rag;
 
+import cn.lwccxy.knownexus.business.chat.enums.SseEventType;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import dev.langchain4j.data.message.AiMessage;
@@ -12,6 +13,7 @@ import dev.langchain4j.model.output.TokenUsage;
 import dev.langchain4j.rag.query.Query;
 import dev.langchain4j.rag.query.transformer.QueryTransformer;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.util.StringUtils;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -19,13 +21,13 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 基于会话记忆和大模型改写检索问题，保留查询元数据并向流式客户端报告改写审计结果。
+ * 基于会话记忆和大模型改写检索问题，保留查询元数据，记录服务端审计并推送改写进度。
  */
 @Slf4j
 public class KnowNexusQueryTransformer implements QueryTransformer {
@@ -47,21 +49,21 @@ public class KnowNexusQueryTransformer implements QueryTransformer {
             + "<conversation_history>\n";
 
     private final SseEmitter emitter;
-    private final ChatModel chatModel;
+    private final ChatModel lightWeightModel;
 
     /**
      * 创建查询改写器。
      *
-     * @param emitter 可选的 SSE 输出通道，用于发送改写审计事件
+     * @param emitter 可选的 SSE 输出通道，用于发送改写进度事件
      * @param chatModel 用于改写问题的聊天模型
      */
-    public KnowNexusQueryTransformer(SseEmitter emitter, ChatModel chatModel) {
+    public KnowNexusQueryTransformer(SseEmitter emitter, @Qualifier("lightWeightModel") ChatModel chatModel) {
         this.emitter = emitter;
-        this.chatModel = chatModel;
+        this.lightWeightModel = chatModel;
     }
 
     /**
-     * 使用查询元数据中的历史记忆改写当前问题；调用失败时返回原查询，避免阻断检索链路。
+     * 使用查询元数据中的历史记忆改写当前问题；开始与完成事件共用消息标识，调用失败时返回原查询。
      *
      * @param query 待改写的检索查询
      * @return 包含一个改写后查询的集合，空查询或空输入保持原查询
@@ -73,15 +75,21 @@ public class KnowNexusQueryTransformer implements QueryTransformer {
             return Collections.emptyList();
         }
 
+        // 消息标识仅属于本次改写，完成事件据此覆盖开始提示，避免多次改写相互覆盖。
+        String eventId = UUID.randomUUID().toString();
+        sendProgressEvent(SseEventType.QUERY_REWRITE_START, eventId, "正在进行查询改写......");
+
         String originalQuestion = query.text();
-        if (!StringUtils.hasText(originalQuestion) || chatModel == null) {
-            String status = chatModel == null ? "MODEL_UNAVAILABLE" : "EMPTY_QUERY";
-            String rewriteReason = chatModel == null ? "改写模型不可用，保留原始问题"
+        if (!StringUtils.hasText(originalQuestion) || lightWeightModel == null) {
+            String status = lightWeightModel == null ? "MODEL_UNAVAILABLE" : "EMPTY_QUERY";
+            String rewriteReason = lightWeightModel == null ? "改写模型不可用，保留原始问题"
                     : "原始问题为空，未执行改写";
             audit(originalQuestion, originalQuestion, historySize(query), null, null,
                     0, status, status, rewriteReason);
-            sendRewriteEvent(originalQuestion, originalQuestion, query, null, 0, status,
-                    status, rewriteReason);
+            String content = StringUtils.hasText(originalQuestion)
+                    ? "查询改写未执行，已使用原始问题: " + originalQuestion
+                    : "查询内容为空，未执行查询改写";
+            sendProgressEvent(SseEventType.QUERY_REWRITE_COMPLETE, eventId, content);
             return List.of(query);
         }
 
@@ -95,7 +103,7 @@ public class KnowNexusQueryTransformer implements QueryTransformer {
         try {
             String prompt = buildPrompt(originalQuestion, query);
             startedAt = System.nanoTime();
-            response = chatModel.chat(List.of(UserMessage.from(prompt)));
+            response = lightWeightModel.chat(List.of(UserMessage.from(prompt)));
             String candidate = response == null || response.aiMessage() == null
                     ? null : response.aiMessage().text();
             RewriteParseResult parsed = parseRewriteResponse(candidate);
@@ -119,8 +127,10 @@ public class KnowNexusQueryTransformer implements QueryTransformer {
                     status, failureReason, rewriteReason);
         }
 
-        sendRewriteEvent(originalQuestion, rewrittenQuestion, query, response, latencyMs, status,
-                failureReason, rewriteReason);
+        String content = "SUCCESS".equals(status)
+                ? "查询改写完毕, 改写后的问题为: " + rewrittenQuestion
+                : "查询改写未完成，已使用原始问题: " + originalQuestion;
+        sendProgressEvent(SseEventType.QUERY_REWRITE_COMPLETE, eventId, content);
         if (rewrittenQuestion.equals(originalQuestion)) {
             return List.of(query);
         }
@@ -336,41 +346,21 @@ public class KnowNexusQueryTransformer implements QueryTransformer {
     }
 
     /**
-     * 向客户端发送查询改写结果和模型调用统计。
+     * 推送仅包含消息标识和展示内容的进度事件；通道缺失或已关闭时不阻断查询改写。
      *
-     * @param originalQuestion 原始问题
-     * @param rewrittenQuestion 改写后问题
-     * @param query 当前查询
-     * @param response 模型响应
-     * @param latencyMs 模型耗时
-     * @param status 调用状态
-     * @param failureReason 失败原因
-     * @param rewriteReason 模型返回的改写原因或回退原因
+     * @param eventType SSE 事件类型
+     * @param eventId 本次改写的消息标识，开始与完成事件必须共用
+     * @param content 面向客户端的展示内容
      */
-    private void sendRewriteEvent(String originalQuestion, String rewrittenQuestion, Query query,
-                                  ChatResponse response, int latencyMs, String status, String failureReason,
-                                  String rewriteReason) {
+    private void sendProgressEvent(SseEventType eventType, String eventId, String content) {
         if (emitter == null) {
             return;
         }
-        TokenUsage usage = response == null ? null : response.tokenUsage();
-        Map<String, Object> event = new LinkedHashMap<>();
-        event.put("type", "query_rewrite");
-        event.put("originalQuestion", originalQuestion);
-        event.put("rewrittenQuestion", rewrittenQuestion);
-        event.put(REASON_FIELD, rewriteReason);
-        event.put("historyCount", historySize(query));
-        event.put("modelName", response == null ? null : response.modelName());
-        event.put("latencyMs", latencyMs);
-        event.put("promptTokens", usage == null ? null : usage.inputTokenCount());
-        event.put("completionTokens", usage == null ? null : usage.outputTokenCount());
-        event.put("totalTokens", totalTokens(usage));
-        event.put("status", status);
-        event.put("failureReason", failureReason);
         try {
-            emitter.send(SseEmitter.event().name("query_rewrite").data(event));
+            emitter.send(SseEmitter.event().name(eventType.getEventName())
+                    .data(Map.of("id", eventId, "content", content)));
         } catch (IOException | IllegalStateException ex) {
-            log.debug("查询改写审计事件发送失败, exceptionType={}", ex.getClass().getSimpleName());
+            log.debug("查询改写进度事件发送失败, exceptionType={}", ex.getClass().getSimpleName());
         }
     }
 
